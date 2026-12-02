@@ -21,8 +21,19 @@
       </div>
       <div id="data-table" class="table-host"></div>
     </section>
+    <section class="panel panel-denied">
+      <div class="panel-head">
+        <h2>拒签留痕 · 中转旁路账册</h2>
+        <button type="button" id="btn-denied-refresh">刷新拒痕</button>
+      </div>
+      <div id="denied-table" class="table-host"></div>
+      <p class="chain-note">未绑记录仪的正式签发不进正式证册（正式证不新增），偷签痕迹收进本旁路账册；点「打开拒因详情」对箱号、看拒因与旁路指纹/柜台签。</p>
+    </section>
     <section class="panel">
-      <h2>业务写入</h2>
+      <div class="panel-head">
+        <h2>业务写入</h2>
+        <button type="button" id="btn-fill-f02" class="btn-sm">填入甬苗匣12正式签发夹具</button>
+      </div>
       <form id="action-form" class="action-form" data-write-only>
         <label>放行证号<input name="cert_no" type="text" required /></label>
         <label>箱号<input name="box_code" type="text" required /></label>
@@ -45,6 +56,12 @@
       </div>
       <pre id="cross-box-out" class="summary-box"></pre>
       <p class="chain-note">联检结果来自 linkage，不是本页单点状态。</p>
+      <div class="cross-row reconcile-row">
+        <label>影子对账箱号<input id="reconcile-box" placeholder="例如 甬苗匣12" /></label>
+        <button type="button" id="btn-reconcile">双轨对账</button>
+      </div>
+      <pre id="reconcile-out" class="summary-box"></pre>
+      <p class="chain-note">同事务双写联查：证册读集合敲定挂正式轨 release_cert；冷链快照键与旁路拒痕只作对账，详情不两套叠印。</p>
     </section>
   </div>
   <aside id="drawer-nav" class="drawer ice"></aside>

@@ -1,14 +1,129 @@
 # -*- coding: utf-8 -*-
-"""冷链跨段 · 记录仪绑箱服务。"""
+"""冷链跨段 · 记录仪绑箱服务。
+
+f02 切口归属：
+- 绑箱写口（logger_bind）与「已绑箱键」冷链快照表（cold_chain_snapshot）同事务双写；
+- 箱号锁 ``box_issue_lock`` 由本服务拥有，release_svc 正式出证必须显式调用，
+  禁止在 release 里另造一套箱号互斥、更禁止单点冒充齐套。
+"""
 from __future__ import annotations
 
-from typing import Any
+import hashlib
+import threading
+from contextlib import contextmanager
+from typing import Any, Iterator
 
 from db import audit, connect, now_iso
 
 
 def _row(r: Any) -> dict[str, Any]:
     return dict(r)
+
+
+# ---------------------------------------------------------------------------
+# f02 · 箱号锁（logger_svc 拥有）
+# ---------------------------------------------------------------------------
+
+_BOX_LOCKS_GUARD = threading.Lock()
+_BOX_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _box_lock(box_code: str) -> threading.Lock:
+    """同一箱号一把进程内锁；不同箱号互不阻塞（柜台左右两人同箱才争用）。"""
+    key = str(box_code)
+    with _BOX_LOCKS_GUARD:
+        lock = _BOX_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _BOX_LOCKS[key] = lock
+        return lock
+
+
+@contextmanager
+def box_issue_lock(box_code: str) -> Iterator[None]:
+    """箱号出证临界区锁。
+
+    进程内由本锁把「复查绑仪/正式证 → 写证」串成临界区；
+    跨进程/多 worker 由 release_svc 事务里的 ``BEGIN IMMEDIATE``
+    与正式证复查兜底，两层都以 logger_svc 的箱号语义为准。
+    """
+    lock = _box_lock(box_code)
+    lock.acquire()
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def bind_key_fingerprint(box_code: str, logger_no: str, bind_id: int | None = None) -> str:
+    raw = f"coldspan-f02|bind|{box_code}|{logger_no}|{bind_id or ''}"
+    return "CSK-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def stamp_cold_chain_key(
+    conn: Any,
+    *,
+    box_code: str,
+    logger_no: str,
+    bind_id: int | None,
+    actor: str,
+    status: str = "有效",
+    ts: str | None = None,
+) -> str:
+    """把已绑箱键捺入冷链快照表（必须与绑箱写在同一事务连接上）。"""
+    stamp_ts = ts or now_iso()
+    key = bind_key_fingerprint(box_code, logger_no, bind_id)
+    conn.execute(
+        "INSERT INTO cold_chain_snapshot "
+        "(box_code, logger_no, bind_id, bind_key, status, stamped_at, actor, created_at, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(bind_key) DO UPDATE SET status=excluded.status, updated_at=excluded.updated_at",
+        (box_code, logger_no, bind_id, key, status, stamp_ts, actor, stamp_ts, stamp_ts),
+    )
+    return key
+
+
+def has_active_binding(box_code: str, conn: Any | None = None) -> bool:
+    """绑仪真相：该箱是否存在 status='有效' 的记录仪绑定。"""
+    def _query(c: Any) -> bool:
+        r = c.execute(
+            "SELECT id FROM logger_bind WHERE box_code=? AND status='有效' LIMIT 1",
+            (box_code,),
+        ).fetchone()
+        return r is not None
+
+    if conn is not None:
+        return _query(conn)
+    with connect() as c:
+        return _query(c)
+
+
+def active_binding(box_code: str, conn: Any | None = None) -> dict[str, Any] | None:
+    """取该箱最新一条有效绑定（供出证时捺快照键/证面读 logger_no）。"""
+    sql = (
+        "SELECT * FROM logger_bind WHERE box_code=? AND status='有效' "
+        "ORDER BY id DESC LIMIT 1"
+    )
+    if conn is not None:
+        r = conn.execute(sql, (box_code,)).fetchone()
+        return _row(r) if r else None
+    with connect() as c:
+        r = c.execute(sql, (box_code,)).fetchone()
+        return _row(r) if r else None
+
+
+def snapshot_keys(box_code: str) -> list[dict[str, Any]]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM cold_chain_snapshot WHERE box_code=? ORDER BY id DESC",
+            (box_code,),
+        ).fetchall()
+    return [_row(x) for x in rows]
+
+
+# ---------------------------------------------------------------------------
+# 既有绑箱台账 CRUD
+# ---------------------------------------------------------------------------
 
 
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
@@ -41,9 +156,20 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
     values = [data.get(c) for c in cols]
     with connect() as conn:
         cur = conn.execute("INSERT INTO logger_bind (box_code, logger_no, status, actor, bound_at, unbound_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", values)
-        conn.commit()
         item_id = int(cur.lastrowid)
-    audit("logger_bind", item_id, "create", "记录仪绑箱写入", actor)
+        # 已绑箱键与绑箱写在同一事务：要么绑箱+快照键同时可见，要么都不成立。
+        if str(data.get("status")) == "有效":
+            stamp_cold_chain_key(
+                conn,
+                box_code=str(data["box_code"]),
+                logger_no=str(data["logger_no"]),
+                bind_id=item_id,
+                actor=actor,
+                status="有效",
+                ts=data["created_at"],
+            )
+        conn.commit()
+    audit("logger_bind", item_id, "create", "记录仪绑箱写入；已绑箱键捺入冷链快照表", actor)
     item = get_item(item_id)
     if not item:
         raise ValueError("写入后读取失败")
@@ -60,6 +186,16 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
         raise ValueError("记录不存在")
     with connect() as conn:
         conn.execute("UPDATE logger_bind SET status=?, updated_at=? WHERE id=?", (status, now_iso(), item_id))
+        # 重新置为有效时，把箱键再次捺入快照表（当场回刷的依据）。
+        if status == "有效":
+            stamp_cold_chain_key(
+                conn,
+                box_code=str(old.get("box_code")),
+                logger_no=str(old.get("logger_no")),
+                bind_id=item_id,
+                actor=actor,
+                status="有效",
+            )
         conn.commit()
     audit("logger_bind", item_id, "status", transition_note("logger_bind", str(old.get("status")), status), actor)
     item = get_item(item_id)

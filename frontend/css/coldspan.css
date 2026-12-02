@@ -172,3 +172,38 @@ button:disabled, .btn-sm:disabled { opacity: 0.45; cursor: not-allowed; }
   }
   .drawer .brand, .drawer-sub { grid-column: 1 / -1; }
 }
+
+/* ===== f02 柜台：拒签旁路账册 / 证详情模态 / 影子对账 ===== */
+.panel-denied { border-left: 4px solid var(--warn); }
+.reason-cell { min-width: 220px; max-width: 460px; white-space: normal; word-break: break-word; color: var(--danger); }
+.reconcile-row { margin-top: 0.75rem; }
+.cs-modal-overlay {
+  position: fixed; inset: 0; background: rgba(15, 47, 54, 0.45);
+  display: none; align-items: flex-start; justify-content: center;
+  padding: 6vh 1rem; z-index: 1000; overflow: auto;
+}
+.cs-modal-overlay.show { display: flex; }
+.cs-modal {
+  background: var(--panel); width: min(760px, 100%);
+  border-radius: 14px; border: 1px solid #cfe7ec;
+  box-shadow: 0 18px 40px rgba(15, 47, 54, 0.25); overflow: hidden;
+}
+.cs-modal-head {
+  display: flex; justify-content: space-between; align-items: center; gap: 1rem;
+  padding: 0.9rem 1.2rem; background: var(--drawer); color: #fff;
+}
+.cs-modal-head h3 { margin: 0; font-size: 1.02rem; }
+.cs-modal-close {
+  background: transparent; border: 0; color: #fff;
+  font-size: 1.5rem; line-height: 1; cursor: pointer;
+}
+.cs-modal-body { padding: 1rem 1.2rem 1.3rem; max-height: 68vh; overflow: auto; }
+.detail-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+.detail-table th {
+  width: 140px; text-align: left; background: var(--paper); color: var(--ink);
+  padding: 0.5rem 0.6rem; border: 1px solid #d7ebf0; vertical-align: top; white-space: nowrap;
+}
+.detail-table td {
+  padding: 0.5rem 0.6rem; border: 1px solid #d7ebf0;
+  white-space: normal; word-break: break-word;
+}

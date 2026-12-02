@@ -31,6 +31,9 @@ def seed_data() -> None:
             ("BOX-霜桥3", "L-E3", "SKU-VAX-T", 60, "正式收货", None),
             ("BOX-冰港9", "L-A2", "SKU-VAX-9", 90, "正式收货", "LOG-9005"),
             ("BOX-寒汀2", "L-B5", "SKU-VAX-2", 50, "影收", None),
+            # f02 切口夹具：甬苗匣12 到件正式收货，但记录仪绑箱对空绑；
+            # 无扣留、无铅封、无超温、无放行证——柜台收束在「未绑仪不得出证」。
+            ("甬苗匣12", "L-A2", "SKU-YM-12", 12, "正式收货", None),
         ]
         for i, (box, lane, sku, qty, st, logger) in enumerate(boxes, 1):
             conn.execute(

@@ -4,12 +4,24 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-DATA_DIR = Path(os.environ.get("COLDSPAN_DATA", "/data"))
+# 路径在调用时按环境变量解析：测试用 monkeypatch 改 COLDSPAN_DATA 后，
+# ensure_db/connect 必须落到临时库，而不是模块导入时写死的 /data。
+def data_dir() -> Path:
+    return Path(os.environ.get("COLDSPAN_DATA", "/data"))
+
+
+def db_path() -> Path:
+    return data_dir() / "coldspan.sqlite3"
+
+
+# 向后兼容的模块级常量（导入时刻的快照）；新代码一律用 db_path()。
+DATA_DIR = data_dir()
 DB_PATH = DATA_DIR / "coldspan.sqlite3"
 
 SCHEMA_SQL = """
@@ -112,6 +124,43 @@ CREATE TABLE IF NOT EXISTS handoff_survey (
     updated_at TEXT NOT NULL
 );
 
+-- f02 工程形态·冷链快照表：已绑箱键捺入此表（与 logger_bind 写同事务）。
+-- 正式放行门以绑仪真相为准，快照键是绑箱事实的捺印副本，供影子对账。
+CREATE TABLE IF NOT EXISTS cold_chain_snapshot (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    box_code TEXT NOT NULL,
+    logger_no TEXT NOT NULL,
+    bind_id INTEGER,
+    bind_key TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT '有效',
+    stamped_at TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- f02 工程形态·中转旁路账册：未绑偷签/争用拒回的痕迹收进此轨，
+-- 带旁路指纹与柜台签；它不是证册，绝不并入 release_cert 读集合。
+CREATE TABLE IF NOT EXISTS bypass_issue_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trace_no TEXT NOT NULL UNIQUE,
+    box_code TEXT NOT NULL,
+    attempt_cert_no TEXT,
+    cert_kind TEXT,
+    track TEXT NOT NULL DEFAULT 'bypass',
+    fingerprint TEXT NOT NULL,
+    reject_reason TEXT NOT NULL,
+    counter_sign TEXT,
+    outcome TEXT NOT NULL DEFAULT '拒签留痕',
+    actor TEXT NOT NULL,
+    requested_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_cold_snapshot_box ON cold_chain_snapshot(box_code);
+CREATE INDEX IF NOT EXISTS idx_bypass_ledger_box ON bypass_issue_ledger(box_code);
+CREATE INDEX IF NOT EXISTS idx_release_cert_box_status ON release_cert(box_code, status);
+
 CREATE TABLE IF NOT EXISTS audit_trail (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     entity TEXT NOT NULL,
@@ -134,22 +183,53 @@ BUSINESS_TABLES = (
     "handoff_survey",
 )
 
+# f02 新增的双轨表不进 BUSINESS_TABLES：该元组是 seed 必须填满的核心八表；
+# cold_chain_snapshot 随绑箱同事务写入，bypass_issue_ledger 只收真实拒签痕。
+EXTRA_TRACK_TABLES = ("cold_chain_snapshot", "bypass_issue_ledger")
+
+# health 计数同时提供 linkage.lab_overview 惯用的短键别名，
+# 兼容 tests/test_main_chain.py 里 health["counts"]["intake"] 的读法。
+COUNT_KEY_ALIASES = {
+    "lane_zone": "lanes",
+    "intake_lot": "intake",
+    "logger_bind": "loggers",
+    "excursion": "excursions",
+    "hold_box": "holds",
+    "release_cert": "releases",
+    "route_seal": "seals",
+    "handoff_survey": "surveys",
+}
+
+_ENSURE_LOCK = threading.Lock()
+_ENSURED_PATHS: set[str] = set()
+
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def ensure_db() -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.executescript(SCHEMA_SQL)
-        conn.commit()
+    path = db_path()
+    key = str(path)
+    # 同一进程内每个库只跑一次 DDL：connect() 是高频入口，不能每次都
+    # executescript 全量建表（逐条 DDL 自动提交在慢盘上会放大成秒级）。
+    if key in _ENSURED_PATHS:
+        return
+    with _ENSURE_LOCK:
+        if key in _ENSURED_PATHS:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(path, timeout=15.0) as conn:
+            # 整段 DDL 包在一个事务里，只做一次提交/fsync。
+            conn.executescript("BEGIN;\n" + SCHEMA_SQL + "\nCOMMIT;\n")
+            conn.commit()
+        _ENSURED_PATHS.add(key)
 
 
 @contextmanager
 def connect() -> Iterator[sqlite3.Connection]:
     ensure_db()
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(db_path(), timeout=15.0)
     conn.row_factory = sqlite3.Row
     try:
         yield conn
@@ -205,9 +285,12 @@ def fetch_by_box(table: str, box_code: str, limit: int = 20) -> list[dict[str, A
 
 
 def health_snapshot() -> dict[str, Any]:
+    counts: dict[str, int] = {t: count_table(t) for t in BUSINESS_TABLES}
+    for table, short in COUNT_KEY_ALIASES.items():
+        counts.setdefault(short, counts.get(table, 0))
     return {
-        "db_path": str(DB_PATH),
-        "counts": {t: count_table(t) for t in BUSINESS_TABLES},
+        "db_path": str(db_path()),
+        "counts": counts,
         "audit": count_table("audit_trail"),
         "generated_at": now_iso(),
     }

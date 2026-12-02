@@ -1,10 +1,16 @@
 # -*- coding: utf-8 -*-
-"""冷链跨段 · 交班贯验服务。"""
+"""冷链跨段 · 交班贯验服务。
+
+f02 切口归属：齐套灯（kit_light）写口在本服务；灯能否点亮必须显式读
+logger_svc 的绑仪真相，禁止只信表单传入的「齐套」。未绑记录仪的箱子
+即使被写入/存量为齐套，读侧实读灯一律回「未齐」（灯熄灭）。
+"""
 from __future__ import annotations
 
 from typing import Any
 
 from db import audit, connect, now_iso
+from services import logger_svc
 
 
 def _row(r: Any) -> dict[str, Any]:
@@ -23,6 +29,40 @@ def get_item(item_id: int) -> dict[str, Any] | None:
         return _row(r) if r else None
 
 
+def latest_survey(box_code: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        r = conn.execute(
+            "SELECT * FROM handoff_survey WHERE box_code=? ORDER BY id DESC LIMIT 1",
+            (box_code,),
+        ).fetchone()
+    return _row(r) if r else None
+
+
+def resolve_kit_light(box_code: str) -> str:
+    """齐套灯实读值：声明为「齐套」且存在有效绑仪才亮；未绑仪一律「未齐」。"""
+    survey = latest_survey(box_code)
+    declared = str(survey.get("kit_light") or "未齐") if survey else "未齐"
+    if declared == "齐套" and logger_svc.has_active_binding(box_code):
+        return "齐套"
+    return "未齐"
+
+
+def kit_light_state(box_code: str) -> dict[str, Any]:
+    """齐套灯核对读口：同时给声明值、绑仪真相与实读灯（供页面/脚本核对）。"""
+    survey = latest_survey(box_code)
+    binding_ok = logger_svc.has_active_binding(box_code)
+    declared = str(survey.get("kit_light") or "未齐") if survey else None
+    effective = "齐套" if declared == "齐套" and binding_ok else "未齐"
+    return {
+        "box_code": box_code,
+        "declared_kit_light": declared,
+        "kit_light": effective,
+        "binding_ok": binding_ok,
+        "survey": survey,
+        "note": "齐套灯读绑仪真相；未绑记录仪时即使存量值为齐套也按未齐熄灭。",
+    }
+
+
 def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
     data = dict(payload or {})
     data.setdefault("kit_light", '未齐')
@@ -39,6 +79,15 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
 
     validate_kit_light(str(data["kit_light"]))
     validate_status("handoff_survey", str(data["status"]))
+
+    # f02 齐套灯门：未绑有效记录仪，不得点亮「齐套」（当场拒回）。
+    box_code = str(data["box_code"])
+    if str(data["kit_light"]) == "齐套" and not logger_svc.has_active_binding(box_code):
+        raise ValueError(
+            f"箱号 {box_code} 未绑有效记录仪（记录仪绑箱对空绑），齐套灯不得点亮；"
+            "请先在记录仪绑箱页完成有效绑定"
+        )
+
     data["actor"] = actor
     data["created_at"] = now_iso()
     data["updated_at"] = now_iso()
@@ -48,7 +97,7 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
         cur = conn.execute("INSERT INTO handoff_survey (survey_no, box_code, kit_light, status, actor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)", values)
         conn.commit()
         item_id = int(cur.lastrowid)
-    audit("handoff_survey", item_id, "create", "交班贯验写入", actor)
+    audit("handoff_survey", item_id, "create", "交班贯验写入；齐套灯已核绑仪真相", actor)
     item = get_item(item_id)
     if not item:
         raise ValueError("写入后读取失败")

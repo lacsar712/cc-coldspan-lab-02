@@ -115,6 +115,44 @@ async def api_linkage_evaluate(request: Request, data: dict[str, Any]) -> dict[s
     }
 
 
+@get("/api/releases/denied")
+async def api_release_denied_list(request: Request) -> dict[str, Any]:
+    """f02 中转旁路账册：未绑偷签/争用拒回痕迹列表。"""
+    _user(request)
+    box = str(request.query_params.get("box_code") or "").strip() or None
+    return {"items": release_svc.list_denied(box)}
+
+
+@get("/api/releases/denied/{trace_id:int}")
+async def api_release_denied_detail(request: Request, trace_id: int) -> dict[str, Any]:
+    """f02 拒因详情：单轨呈现旁路痕迹（箱号/拒因/指纹/柜台签），不叠印证册。"""
+    _user(request)
+    item = release_svc.get_denied(trace_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="拒签留痕不存在")
+    return {"item": item}
+
+
+@get("/api/releases/reconcile")
+async def api_release_reconcile(request: Request) -> dict[str, Any]:
+    """f02 同事务双写后的联查影子对账（正式轨/快照键轨/旁路痕轨）。"""
+    _user(request)
+    box = str(request.query_params.get("box_code") or "").strip()
+    if not box:
+        raise HTTPException(status_code=400, detail="box_code不能为空")
+    return release_svc.reconcile_shadow(box)
+
+
+@get("/api/surveys/kit-light")
+async def api_survey_kit_light(request: Request) -> dict[str, Any]:
+    """f02 齐套灯实读：未绑仪时即使存量为齐套也回未齐。"""
+    _user(request)
+    box = str(request.query_params.get("box_code") or "").strip()
+    if not box:
+        raise HTTPException(status_code=400, detail="box_code不能为空")
+    return survey_svc.kit_light_state(box)
+
+
 def _bind_crud(svc: Any, prefix: str, tag: str) -> list[Callable[..., Any]]:
     @get(prefix, name=f"list_{tag}")
     async def list_items(request: Request) -> dict[str, Any]:
@@ -178,6 +216,10 @@ API_HANDLERS: list[Any] = [
     api_policy,
     api_health,
     api_linkage_evaluate,
+    api_release_denied_list,
+    api_release_denied_detail,
+    api_release_reconcile,
+    api_survey_kit_light,
     *_bind_crud(lane_svc, "/api/lanes", "lanes"),
     *_bind_crud(intake_svc, "/api/intake", "intake"),
     *_bind_crud(logger_svc, "/api/loggers", "loggers"),

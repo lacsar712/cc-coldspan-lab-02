@@ -35,6 +35,17 @@ window.CS = {
     survey_no: "贯验单号",
     kit_light: "齐套灯",
     concluded_at: "收口时刻",
+    trace_no: "旁路痕号",
+    attempt_cert_no: "尝试证号",
+    track: "轨别",
+    fingerprint: "旁路指纹",
+    reject_reason: "拒因",
+    counter_sign: "柜台签",
+    outcome: "拒签结论",
+    requested_at: "请求时刻",
+    stamped_at: "捺印时刻",
+    bind_key: "绑箱键",
+    bind_id: "绑定记录",
   },
   STATUS_CLASS: {
     "启用": "st-ok",
@@ -93,6 +104,45 @@ window.CS = {
     el.classList.remove("hidden", "ok", "err");
     el.classList.add(err ? "err" : "ok");
   },
+  openModal(title, bodyHtml) {
+    let overlay = document.getElementById("cs-modal-overlay");
+    if (!overlay) {
+      overlay = document.createElement("div");
+      overlay.id = "cs-modal-overlay";
+      overlay.className = "cs-modal-overlay";
+      overlay.innerHTML =
+        '<div class="cs-modal" role="dialog" aria-modal="true">' +
+        '<div class="cs-modal-head"><h3 id="cs-modal-title"></h3>' +
+        '<button type="button" class="cs-modal-close" aria-label="关闭">×</button></div>' +
+        '<div class="cs-modal-body" id="cs-modal-body"></div></div>';
+      document.body.appendChild(overlay);
+      overlay.addEventListener("click", (e) => {
+        if (e.target === overlay) CS.closeModal();
+      });
+      overlay.querySelector(".cs-modal-close").addEventListener("click", () => CS.closeModal());
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") CS.closeModal();
+      });
+    }
+    document.getElementById("cs-modal-title").textContent = title;
+    document.getElementById("cs-modal-body").innerHTML = bodyHtml;
+    overlay.classList.add("show");
+  },
+  closeModal() {
+    const overlay = document.getElementById("cs-modal-overlay");
+    if (overlay) overlay.classList.remove("show");
+  },
+  detailTable(item) {
+    if (!item) return '<p class="empty">无详情</p>';
+    const rows = Object.keys(item)
+      .map((k) => {
+        const raw = item[k];
+        const v = raw === null || raw === "" ? "—" : String(raw);
+        return `<tr><th>${this.esc(this.label(k))}</th><td>${this.esc(v)}</td></tr>`;
+      })
+      .join("");
+    return `<table class="detail-table"><tbody>${rows}</tbody></table>`;
+  },
   mountDrawer(active) {
     const nav = [
       ["lanes", "廊道名册"],
@@ -119,7 +169,7 @@ window.CS = {
     const cls = this.STATUS_CLASS[st] || "st-neutral";
     return `<span class="badge ${cls}">${this.esc(st)}</span>`;
   },
-  renderTable(host, items, preferredKeys) {
+  renderTable(host, items, preferredKeys, opts) {
     if (!host) return;
     if (!items || !items.length) {
       host.innerHTML = '<p class="empty">暂无数据 · seed 启动后应有样例</p>';
@@ -131,7 +181,7 @@ window.CS = {
         : Object.keys(items[0]);
     let html = "<table><thead><tr>";
     html += keys.map((k) => `<th>${this.esc(this.label(k))}</th>`).join("");
-    html += '<th>状态改写</th></tr></thead><tbody>';
+    html += '<th>操作</th></tr></thead><tbody>';
     for (const row of items) {
       html += "<tr>";
       for (const k of keys) {
@@ -142,11 +192,31 @@ window.CS = {
           html += `<td>${this.esc(v)}</td>`;
         }
       }
-      html += `<td class="row-actions"><button type="button" class="btn-sm" data-status-id="${row.id}" data-write-only>改状态</button></td>`;
+      const detailBtn =
+        opts && opts.detail
+          ? `<button type="button" class="btn-sm" data-detail-id="${row.id}">证详情</button>`
+          : "";
+      html += `<td class="row-actions">${detailBtn}<button type="button" class="btn-sm" data-status-id="${row.id}" data-write-only>改状态</button></td>`;
       html += "</tr>";
     }
     html += "</tbody></table>";
     host.innerHTML = html;
+  },
+  wireDetailButtons(apiBase) {
+    const host = document.getElementById("data-table");
+    if (!host) return;
+    host.querySelectorAll("[data-detail-id]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.getAttribute("data-detail-id");
+        try {
+          const data = await CS.api("GET", `${apiBase}/${id}`);
+          const head = data.item.cert_no || data.item.survey_no || data.item.lot_no || id;
+          CS.openModal(`证详情 · ${head}`, CS.detailTable(data.item));
+        } catch (e) {
+          CS.flash(String(e.message || e), true);
+        }
+      });
+    });
   },
   wireStatusButtons(apiBase, reload) {
     const host = document.getElementById("data-table");
@@ -198,11 +268,12 @@ window.CS = {
       out.textContent = String(e.message || e);
     }
   },
-  bindPage({ active, apiBase, preferredKeys, formMap }) {
+  bindPage({ active, apiBase, preferredKeys, formMap, detail, afterSubmit }) {
     async function reload() {
       const data = await CS.api("GET", apiBase);
-      CS.renderTable(document.getElementById("data-table"), data.items, preferredKeys);
+      CS.renderTable(document.getElementById("data-table"), data.items, preferredKeys, { detail });
       CS.wireStatusButtons(apiBase, reload);
+      if (detail) CS.wireDetailButtons(apiBase);
       const s = await CS.api("GET", apiBase + "/summary");
       const el = document.getElementById("summary-box");
       if (el) {
@@ -229,8 +300,14 @@ window.CS = {
         CS.flash("已写入本页业务表");
         ev.target.reset();
         await reload();
+        if (typeof afterSubmit === "function") {
+          try { await afterSubmit(null, body); } catch (_) { /* 侧轨刷新不影响主流程 */ }
+        }
       } catch (e) {
         CS.flash(String(e.message || e), true);
+        if (typeof afterSubmit === "function") {
+          try { await afterSubmit(e, body); } catch (_) { /* 侧轨刷新不影响拒因展示 */ }
+        }
       }
     });
     document.getElementById("btn-refresh")?.addEventListener("click", () => reload());
